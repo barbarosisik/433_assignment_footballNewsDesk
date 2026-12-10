@@ -13,6 +13,7 @@ from openai import RateLimitError  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from app.editor import Desk  # noqa: E402
+from app.squad import squad  # noqa: E402
 
 
 class Text(BaseModel):
@@ -82,3 +83,13 @@ def publish(body: Article):
     """Task 2: {"decision": "publish" | "update" | "skip", "matched_ids": [...]}."""
     with LOCK:
         return get_desk().publish(body.id, body.text)
+
+
+@app.get("/squad")
+def squad_view(club: str | None = None, player: str | None = None):
+    """Feature, the Squad tracker: every club with counts, ?club=<name> for one club's page, or ?player=<name>."""
+    with LOCK:
+        result = squad(get_desk(), club, player)
+    if result is None:
+        raise HTTPException(404, "no squad news for that club or player")
+    return result

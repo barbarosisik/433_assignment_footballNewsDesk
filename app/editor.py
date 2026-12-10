@@ -55,6 +55,8 @@ class Desk:
         self.history = {i: [] for i in self.text}  # id -> earlier versions
         self.ids = list(self.text)
         self.vecs = unit(embed(list(self.text.values()))) if self.ids else None
+        self.seq = {i: n for n, i in enumerate(self.ids)}  # id -> when it was last published or updated
+        self.facts = {}  # id -> (text, squad facts) once the Squad tracker has read the article
         self.last = {}  # details of the last decision, for logs and the eval report
 
     def candidates(self, text):
@@ -121,3 +123,4 @@ class Desk:
             self.ids.append(aid)
             self.vecs = vec if self.vecs is None else np.vstack([self.vecs, vec])
         self.text[aid] = text
+        self.seq[aid] = max(self.seq.values(), default=-1) + 1  # newest report

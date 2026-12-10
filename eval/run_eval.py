@@ -132,8 +132,32 @@ def removal():
     usage(stats, start)
 
 
+def squad():
+    """Feature check: publish the 30 items in order, then show the squad pages the plan checks."""
+    fresh()
+    for item in INCOMING:  # quiet replay (cached after the first run)
+        api.post("/publish", json={"id": item["id"], "text": item["text"]})
+    stats, start = dict(llm.STATS), time.time()
+    overview = api.get("/squad").json()
+    while overview["articles_not_read_yet"]:  # each request reads at most MAX_READ new articles
+        overview = api.get("/squad").json()
+    print("clubs:", [(c["club"], c["out"], c["moves"]) for c in overview["clubs"][:15]])
+    print("unassigned:", overview["unassigned"])
+    # One block per club page: who's out, then the moves.
+    for club in ["Real Madrid", "Barcelona", "Liverpool", "Manchester United"]:
+        page = api.get("/squad", params={"club": club}).json()
+        print(f"\n== {page['club']}\nout:", [(o["player"], o["status"], o["reason"], o["expected_return"], o["source"]) for o in page["out"]])
+        for kind, moves in page["moves"].items():  # incoming, outgoing, renewals, staff
+            print(f"{kind}:", [(m["person"], m["move"]["type"], m["move"]["stage"], m["move"]["from"], m["move"]["to"]) for m in moves])
+    # One line per person the plan checks.
+    for person in ["Archie Brown", "Ayden Heaven", "Federico Valverde", "Kilian Belazzoug", "Lamine Yamal", "Ibrahim Maza"]:
+        r = api.get("/squad", params={"player": person})
+        print(f"\n{person}:", r.json() if r.status_code == 200 else r.status_code)
+    usage(stats, start)
+
+
 if __name__ == "__main__":
-    steps = {"retrieval": retrieval, "replay": replay, "dedup": dedup, "extra": extra, "removal": removal}
+    steps = {"retrieval": retrieval, "replay": replay, "dedup": dedup, "extra": extra, "removal": removal, "squad": squad}
     # Run one named step, or all of them in order.
     for name in steps if sys.argv[1:] == ["all"] else sys.argv[1:] or ["retrieval"]:
         print(f"\n===== {name} =====")
