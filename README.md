@@ -9,7 +9,7 @@ Everything runs on open-source models:
 - `gpt-oss-120b` on Groq's free tier makes the judgements and reads squad facts.
 - A local multilingual embedding model finds related articles.
 
-The original brief is in [ASSIGNMENT.md](ASSIGNMENT.md). The report, [REPORT.docx](REPORT.docx), explains the approach, the decisions and their alternatives, the results and the limitations.
+The original brief is in [ASSIGNMENT.md](ASSIGNMENT.md). The report, [REPORT.docx](REPORT.docx), explains the approach, the decisions and their alternatives, the results and the limitations. [SHORT_REPORT.pdf](SHORT_REPORT.pdf) is a three-page summary.
 
 ## Quick start
 You need Python 3.12.
@@ -67,7 +67,7 @@ At startup the service uses `data/news.csv` as the published corpus. `PUT /corpu
    - Names are the capitalised words of a text, with accents removed.
    - A name is rare if it appears in at most 5% of the published articles, or in at most 6 on a small corpus. That covers people and smaller clubs.
    - If no candidate shares a rare name with the incoming article, the article is new and the LLM isn't asked.
-   - On the sample this cut the candidates from 6 to about 2 per article. That saves about 23% of the tokens and roughly halves the time.
+   - On the sample this cut the candidates from 6 to about 2 per article. That saves about 23% of the tokens and roughly halves the time. It likely cost one borderline case (in16, see the results).
 5. **Otherwise, make one LLM call.**
    - The model reads the new article and the remaining candidates, and returns a fixed JSON answer.
    - It labels the relation as `duplicate`, `update` (the same story moved on), `conflict` (it contradicts a settled fact without saying it's a correction) or `new`.
@@ -140,7 +140,7 @@ To run the offline tests (12 tests, with a fake model): `python -m pytest`.
 
 | Check | Result |
 |---|---|
-| `/publish` replay of the 30 incoming articles in order, against our hand-made answer key (`eval/gold.json`) | **28/30** with the name filter, which is the shipped setup. 30/30 without it. A final rerun on 10 December got in01–in10 all right, then stopped when the day's allowance ran out. Both misses are borderline: a revised injury timeline judged a conflict (in12), and a £16m vs £15m fee judged an update (in16). These two cases have flipped between runs before. |
+| `/publish` replay of the 30 incoming articles in order, against our hand-made answer key (`eval/gold.json`) | **28/30** with the name filter, which is the shipped setup. 30/30 without it. A final rerun on 10 December got in01–in10 all right, then stopped when the day's allowance ran out. Both misses are borderline. in12, a revised injury timeline judged a conflict, has flipped between runs before, also without the filter. in16, a fee of about £16m against about £15m judged an update, was right in every run without the filter and wrong in both runs with it. So in16 is most likely the filter's cost. |
 | `/dedup` on each incoming article alone | 30/30, measured without the name filter |
 | 14 extra hand-written cases from other articles: paraphrases, Spanish, French and Turkish copies, updates, conflicts, a different player, a roundup and a hidden instruction | **14/14** with the name filter |
 | Removal test: delete the matching article, and the answer must change to "new" | 6/6 |
@@ -207,3 +207,4 @@ All decisions, with the alternatives and why we didn't choose them, are in [REPO
 - `eval/`: the answer key, the extra cases and the evaluation script.
 - `tests/`: offline tests.
 - `REPORT.docx`: the project report.
+- `SHORT_REPORT.pdf`: a three-page summary of the project.
