@@ -5,11 +5,12 @@ import os
 import pathlib
 import time
 
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 
-STATS = {"llm_calls": 0, "llm_cached": 0, "embed_calls": 0, "embed_cached": 0,
+STATS = {"llm_calls": 0, "llm_cached": 0, "fallback_calls": 0, "embed_calls": 0, "embed_cached": 0,
          "tokens_in": 0, "tokens_out": 0, "llm_seconds": 0.0}  # read by the eval report
 _client = None
+_paused_until = 0.0  # while in the future, the main model is skipped (it was rate-limited)
 _local = {}  # loaded local embedding models
 _cache_file = pathlib.Path(os.getenv("CACHE_PATH", "cache/model_cache.json"))
 _cache = json.loads(_cache_file.read_text()) if _cache_file.is_file() else {}
@@ -32,7 +33,8 @@ def client():
     global _client
     if _client is None:
         key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")  # provider key, else OpenAI's
-        _client = OpenAI(api_key=key, base_url=os.getenv("LLM_BASE_URL") or None)
+        _client = OpenAI(api_key=key, base_url=os.getenv("LLM_BASE_URL") or None,
+                         max_retries=8)  # free tiers rate-limit bursts; the SDK waits and retries
     return _client
 
 
@@ -66,19 +68,30 @@ def _vectors(model, texts):
 
 
 def ask(system, user, schema):
-    """One structured LLM call that returns a `schema` object; cached by its exact input."""
-    model, effort = os.getenv("LLM_MODEL"), os.getenv("LLM_REASONING_EFFORT") or None
+    """One structured LLM call that returns a `schema` object; cached by its exact input.
+    If the main model stays rate-limited, LLM_FALLBACK_MODEL answers for the next 10 minutes."""
+    global _paused_until
+    fallback = os.getenv("LLM_FALLBACK_MODEL") or None
+    model = fallback if fallback and time.time() < _paused_until else os.getenv("LLM_MODEL")
+    effort = os.getenv("LLM_REASONING_EFFORT") or None
     k = _key("llm", model, effort, system, user, schema.model_json_schema())
     if k in _cache:
         STATS["llm_cached"] += 1
         return schema.model_validate(_cache[k])
     extra = {"reasoning_effort": effort} if effort else {}  # only sent when set
     start = time.time()
-    resp = client().chat.completions.parse(model=model, response_format=schema, **extra,
-                                           messages=[{"role": "system", "content": system},
-                                                     {"role": "user", "content": user}])
+    try:
+        resp = client().chat.completions.parse(model=model, response_format=schema, **extra,
+                                               messages=[{"role": "system", "content": system},
+                                                         {"role": "user", "content": user}])
+    except RateLimitError:  # still limited after the SDK's own waits and retries
+        if not fallback or model == fallback:
+            raise  # nothing left to try; the API turns this into a 503
+        _paused_until = time.time() + 600  # skip the main model for 10 minutes
+        return ask(system, user, schema)  # answer with the fallback model
     STATS["llm_seconds"] += time.time() - start
     STATS["llm_calls"] += 1
+    STATS["fallback_calls"] += model == fallback
     STATS["tokens_in"] += resp.usage.prompt_tokens
     STATS["tokens_out"] += resp.usage.completion_tokens
     answer = resp.choices[0].message.parsed

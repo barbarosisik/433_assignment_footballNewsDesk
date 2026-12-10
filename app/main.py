@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 load_dotenv()  # read .env before the app modules read their settings
 
 from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
+from openai import RateLimitError  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from app.editor import Desk  # noqa: E402
@@ -31,6 +33,12 @@ class Corpus(BaseModel):
 app = FastAPI(title="Football news desk")
 LOCK = threading.Lock()  # one request at a time, so /publish keeps arrival order
 desk = None
+
+
+@app.exception_handler(RateLimitError)
+def rate_limited(request, exc):
+    """Every model is rate-limited: answer with a clear 503 instead of a server error."""
+    return JSONResponse(status_code=503, content={"detail": "The LLM provider's rate limit was reached. Please retry later."})
 
 
 def get_desk():

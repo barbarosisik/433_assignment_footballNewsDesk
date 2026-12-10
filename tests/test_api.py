@@ -95,3 +95,43 @@ def test_cutoff_publishes_without_llm(api, monkeypatch):
     monkeypatch.setenv("NEW_THRESHOLD", "0.5")
     assert api.post("/publish", json={"id": "x4", "text": "Museum opens Saturday."}).json() == \
         {"decision": "publish", "matched_ids": []}
+
+
+def _rate_limit():
+    """A RateLimitError like the one the OpenAI SDK raises."""
+    import httpx
+    from openai import RateLimitError
+    return RateLimitError("rate limited", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
+
+
+def test_fallback_model_answers_when_main_is_rate_limited(monkeypatch):
+    from types import SimpleNamespace as NS
+    from app import llm
+    calls = []
+
+    def parse(model, **_):
+        """Fake API: the main model is rate-limited, the fallback answers."""
+        calls.append(model)
+        if model == "main":
+            raise _rate_limit()
+        ans = Judgement(relation="new", matched_ids=[], update_line="", reason="")
+        return NS(usage=NS(prompt_tokens=1, completion_tokens=1), choices=[NS(message=NS(parsed=ans))])
+
+    monkeypatch.setattr(llm, "client", lambda: NS(chat=NS(completions=NS(parse=parse))))
+    monkeypatch.setattr(llm, "_save", lambda: None)  # keep the shipped cache untouched
+    monkeypatch.setattr(llm, "_paused_until", 0.0)
+    monkeypatch.setenv("LLM_MODEL", "main")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "small")
+    assert llm.ask("test system", "test user", Judgement).relation == "new"
+    assert calls == ["main", "small"]  # main tried once, then the fallback answered
+    assert llm.ask("test system", "another user", Judgement).relation == "new"
+    assert calls == ["main", "small", "small"]  # main is skipped while paused
+
+
+def test_all_models_rate_limited_gives_503(api, monkeypatch):
+    def limited(*_):
+        """Fake LLM that is always rate-limited."""
+        raise _rate_limit()
+
+    monkeypatch.setattr(editor, "ask", limited)
+    assert api.post("/dedup", json={"text": "Fullkrug talks with West Ham."}).status_code == 503
