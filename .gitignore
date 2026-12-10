@@ -6,3 +6,10 @@ __pycache__/
 .DS_Store
 .models/
 cache/*.tmp
+# Internal notes, the brief and the long report stay local
+ASSIGNMENT.md
+DECISIONS.md
+LOG.md
+PLAN.md
+REPORT.docx
+RULES.md
