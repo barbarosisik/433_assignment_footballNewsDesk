@@ -3,6 +3,8 @@ uvicorn==0.56.0
 openai==3.66.0
 numpy==2.5.5
 python-dotenv==1.2.4
+fastembed==0.9.1
+onnxruntime==1.23.2
 # tests only
 pytest==9.2.0
 httpx==0.29.0
