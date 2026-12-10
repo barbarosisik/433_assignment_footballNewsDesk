@@ -13,3 +13,5 @@ LOG.md
 PLAN.md
 REPORT.docx
 RULES.md
+# 433's sample data stays local; it ships only in the ZIP
+data/
