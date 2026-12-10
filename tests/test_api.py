@@ -106,6 +106,8 @@ def _rate_limit():
 
 def test_fallback_chain_skips_limited_and_keyless_models(monkeypatch):
     from types import SimpleNamespace as NS
+    import httpx
+    from openai import APIStatusError
     from app import llm
     calls = []
 
@@ -114,6 +116,8 @@ def test_fallback_chain_skips_limited_and_keyless_models(monkeypatch):
         calls.append(model)
         if model == "main":
             raise _rate_limit()
+        if model == "paid":  # a provider that asks for payment (402)
+            raise APIStatusError("pay", response=httpx.Response(402, request=httpx.Request("POST", "http://x")), body=None)
         ans = Judgement(relation="new", matched_ids=[], update_line="", reason="")
         return NS(usage=NS(prompt_tokens=1, completion_tokens=1), choices=[NS(message=NS(parsed=ans))])
 
@@ -122,11 +126,15 @@ def test_fallback_chain_skips_limited_and_keyless_models(monkeypatch):
     monkeypatch.setattr(llm, "_paused", {})
     monkeypatch.setenv("LLM_MODEL", "main")
     monkeypatch.setenv("LLM_API_KEY", "k0")
-    monkeypatch.setenv("LLM_FALLBACKS", "u1,,keyless; u2,k2,small")  # the keyless entry is left out
+    monkeypatch.setenv("LLM_FALLBACKS", "u1,,keyless; u3,k3,paid; u2,k2,small")  # the keyless entry is left out
     assert llm.ask("test system", "test user", Judgement).relation == "new"
-    assert calls == ["main", "small"]  # main tried once, then the next model with a key answered
+    assert calls == ["main", "paid", "small"]  # limited and payment-only models skipped, the next one answered
     assert llm.ask("test system", "another user", Judgement).relation == "new"
-    assert calls == ["main", "small", "small"]  # main is skipped while paused
+    assert calls == ["main", "paid", "small", "small"]  # skipped models stay skipped while paused
+    monkeypatch.setenv("LLM_FALLBACKS", "")  # only the paused main model is left
+    with pytest.raises(APIStatusError):
+        llm.ask("test system", "a third user", Judgement)  # out for 10 minutes: fails at once, no waiting
+    assert calls == ["main", "paid", "small", "small"]  # nothing was called
 
 
 def test_all_models_rate_limited_gives_503(api, monkeypatch):

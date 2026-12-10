@@ -5,16 +5,15 @@ import os
 import pathlib
 import time
 
-from openai import (APIConnectionError, AuthenticationError, InternalServerError, NotFoundError, OpenAI,
-                    PermissionDeniedError, RateLimitError)
+from openai import APIConnectionError, APIStatusError, BadRequestError, OpenAI
 
-SKIPPABLE = (RateLimitError, APIConnectionError, AuthenticationError, PermissionDeniedError, NotFoundError,
-             InternalServerError)  # errors that move the call on to the next model in the chain
+SKIPPABLE = (APIConnectionError, APIStatusError)  # rate limit, payment, auth, server error or timeout: next model
 
 STATS = {"llm_calls": 0, "llm_cached": 0, "fallback_calls": 0, "embed_calls": 0, "embed_cached": 0,
          "tokens_in": 0, "tokens_out": 0, "llm_seconds": 0.0}  # read by the eval report
 _clients = {}  # one client per provider (base URL, key)
 _paused = {}  # (base URL, model) -> time until which it is skipped after a failure
+_last_error = None  # the most recent provider error, re-raised when every model is busy
 _local = {}  # loaded local embedding models
 _cache_file = pathlib.Path(os.getenv("CACHE_PATH", "cache/model_cache.json"))
 _cache = json.loads(_cache_file.read_text()) if _cache_file.is_file() else {}
@@ -38,7 +37,7 @@ def client(url=None, key=None):
     key = key or os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
     if (url, key) not in _clients:
         _clients[(url, key)] = OpenAI(api_key=key, base_url=url,
-                                      max_retries=8)  # free tiers rate-limit bursts; the SDK waits and retries
+                                      max_retries=0, timeout=60)  # never wait on one model: skip it
     return _clients[(url, key)]
 
 
@@ -82,8 +81,8 @@ def _vectors(model, texts):
 
 def ask(system, user, schema, model=None, max_tokens=None):
     """One structured LLM call that returns a `schema` object; cached by its exact input.
-    `model` overrides LLM_MODEL; `max_tokens` caps the answer. Models are tried in chain order:
-    one that is rate-limited or failing is skipped for 10 minutes and the next one answers."""
+    `model` overrides LLM_MODEL; `max_tokens` caps the answer. Models are tried in chain order with no
+    waiting: a busy model is skipped until its provider says it is free again, and the next one answers."""
     effort = os.getenv("LLM_REASONING_EFFORT") or None
     options = chain(model)
     keys = [_key("llm", name, effort, system, user, schema.model_json_schema()) for _, _, name in options]
@@ -95,26 +94,35 @@ def ask(system, user, schema, model=None, max_tokens=None):
     extra = {"reasoning_effort": effort} if effort else {}  # only sent when set
     if max_tokens:
         extra["max_completion_tokens"] = max_tokens
-    ready = [n for n, (url, _, name) in enumerate(options) if time.time() >= _paused.get((url, name), 0)]
-    last = None
-    # Try each model that isn't paused (all of them, if every one is paused), in chain order.
-    for n in ready or range(len(options)):
-        url, key, name = options[n]
-        start = time.time()
-        try:
-            resp = client(url, key).chat.completions.parse(model=name, response_format=schema, **extra,
-                                                           messages=[{"role": "system", "content": system},
-                                                                     {"role": "user", "content": user}])
-        except SKIPPABLE as e:  # rate-limited or failing, even after the SDK's own retries
-            _paused[(url, name)], last = time.time() + 600, e  # skip this model for 10 minutes
-            continue
-        STATS["llm_seconds"] += time.time() - start
-        STATS["llm_calls"] += 1
-        STATS["fallback_calls"] += n > 0
-        STATS["tokens_in"] += resp.usage.prompt_tokens
-        STATS["tokens_out"] += resp.usage.completion_tokens
-        answer = resp.choices[0].message.parsed
-        _cache[keys[n]] = answer.model_dump()
-        _save()
-        return answer
-    raise last  # every model failed; a rate limit becomes a 503 in the API
+    global _last_error
+    # Round 1 skips busy models without waiting; round 2 only runs if every model was busy.
+    for attempt in range(2):
+        for n, (url, key, name) in enumerate(options):  # chain order
+            if time.time() < _paused.get((url, name), 0):
+                continue  # busy: go straight to the next model
+            start = time.time()
+            try:
+                resp = client(url, key).chat.completions.parse(model=name, response_format=schema, **extra,
+                                                               messages=[{"role": "system", "content": system},
+                                                                         {"role": "user", "content": user}])
+            except SKIPPABLE as e:  # rate-limited or failing: skip it until the provider says it is free again
+                if isinstance(e, BadRequestError):
+                    raise  # the request itself was rejected; the squad reader splits its batch and retries
+                retry = getattr(getattr(e, "response", None), "headers", {}).get("retry-after", "")
+                _paused[(url, name)] = time.time() + (float(retry) if retry.replace(".", "", 1).isdigit() else 600)
+                _last_error = e
+                continue
+            STATS["llm_seconds"] += time.time() - start
+            STATS["llm_calls"] += 1
+            STATS["fallback_calls"] += n > 0
+            STATS["tokens_in"] += resp.usage.prompt_tokens
+            STATS["tokens_out"] += resp.usage.completion_tokens
+            answer = resp.choices[0].message.parsed
+            _cache[keys[n]] = answer.model_dump()
+            _save()
+            return answer
+        soonest = min(_paused.get((u, m), 0) for u, _, m in options) - time.time()
+        if soonest > 60:
+            break  # every model is out for longer than a minute: fail at once instead of waiting
+        time.sleep(max(soonest, 0))  # every model busy for seconds only (rare): wait for the first one
+    raise _last_error  # still nothing free; a rate limit becomes a 503 in the API
