@@ -170,6 +170,7 @@ All decisions, with the alternatives and why we didn't choose them, are in [REPO
 ## Assumptions and limitations
 - **Truth and time:** the published articles are the truth. The model's outside knowledge isn't used, because the data's football world is partly fictional. The data has no dates, so arrival order stands in for time.
 - **Duplicates:** a duplicate brings no important new information. Different wording, extra statistics or rounded numbers don't count as new.
+- **Prompt examples:** two examples in the prompt are close to sample cases: "longer than first expected" (in12) and "about 15 million" vs "about 16 million" (in16). They illustrate general rules, but the sample scores may be slightly optimistic because of them. The 14 extra cases don't depend on them.
 - **Updates:** an update keeps the article's id and saves the previous version. New articles stay in their original language.
 - **Embedding window:** the embedding model reads roughly the first 128 tokens of each article. News puts the key facts first, but very long articles are only partly compared.
 - **Name filter:** an article must share a rare name with a published one to be compared.
