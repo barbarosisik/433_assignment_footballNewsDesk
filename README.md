@@ -9,8 +9,6 @@ Everything runs on open-source models:
 - `gpt-oss-120b` on Groq's free tier makes the judgements and reads squad facts.
 - A local multilingual embedding model finds related articles.
 
-The original brief is in [ASSIGNMENT.md](ASSIGNMENT.md). The report, [REPORT.docx](REPORT.docx), explains the approach, the decisions and their alternatives, the results and the limitations. [SHORT_REPORT.pdf](SHORT_REPORT.pdf) is a three-page summary.
-
 ## Quick start
 You need Python 3.12.
 
@@ -158,7 +156,7 @@ To run the offline tests (12 tests, with a fake model): `python -m pytest`.
 - **Daily capacity:** about 170 decisions on 120b, then about 170 more on 20b. Each model gets 200,000 tokens per day.
 
 ## Key decisions
-All decisions, with the alternatives and why we didn't choose them, are in [REPORT.docx](REPORT.docx). The main ones:
+The main decisions:
 - **One label per article, not one label per claim.** Less code and fewer tokens. Per-claim labels remain an option for smaller models.
 - **An "Update:" line instead of an LLM rewrite.** No extra call, and no invented facts.
 - **Conflicting reports are skipped.** The published fact stays, because "newest wins" would have overwritten a correct fact (in17).
@@ -207,5 +205,3 @@ All decisions, with the alternatives and why we didn't choose them, are in [REPO
 - `cache/model_cache.json`: the shipped model answers, which make the sample run reproducible.
 - `eval/`: the answer key, the extra cases and the evaluation script.
 - `tests/`: offline tests.
-- `REPORT.docx`: the project report.
-- `SHORT_REPORT.pdf`: a three-page summary of the project.
