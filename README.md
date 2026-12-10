@@ -9,7 +9,7 @@ Everything runs on open-source models:
 - `gpt-oss-120b` on Groq's free tier makes the judgements and reads squad facts.
 - A local multilingual embedding model finds related articles.
 
-The original brief is in [ASSIGNMENT.md](ASSIGNMENT.md).
+The original brief is in [ASSIGNMENT.md](ASSIGNMENT.md). The report, [REPORT.docx](REPORT.docx), explains the approach, the decisions and their alternatives, the results and the limitations.
 
 ## Quick start
 You need Python 3.12.
@@ -33,6 +33,14 @@ curl "localhost:8000/squad?club=Real%20Madrid"    # the Squad tracker, see below
 ```
 
 At startup the service uses `data/news.csv` as the published corpus. `PUT /corpus` replaces it.
+
+## Before you test: when the free model allowance is full
+- **Your tests use our free allowance.** The `.env` file holds our free Groq key. Each model gets 200,000 tokens per day: `gpt-oss-120b` judges, and `gpt-oss-20b` is the fallback.
+- **Our final tests on Thursday 10 December 2026 used up that day's `gpt-oss-120b` allowance.** Groq refills it steadily, at about 8,300 tokens per hour.
+- **So please test from Friday 11 December 2026, 16:00 CET (Amsterdam time).** From then on, the full 200,000 tokens are available again.
+- **Before then, the service still works.** But its answers come from the smaller fallback model, or it gives a `503` if that one is out too.
+- **How far the allowance goes:** a decision costs about 1,150 tokens. A full day covers about 170 decisions on 120b, then about 170 more on 20b.
+- **Using your own key:** put your own Groq key in `GROQ_API_KEY`.
 
 ## Settings (`.env`)
 | Setting | Value | Meaning |
@@ -76,7 +84,7 @@ At startup the service uses `data/news.csv` as the published corpus. `PUT /corpu
 
 `/publish` requests are handled one at a time in arrival order, so each article sees the earlier decisions.
 
-Every model answer is cached by its exact input in `cache/model_cache.json`. The cache ships with the project, so the sample run reproduces our results instantly.
+Every model answer is cached by its exact input in `cache/model_cache.json`. The cache ships with the project. Inputs we already ran are answered instantly and cost nothing. Anything new is a live call.
 
 ## Our feature: the Squad tracker
 **Why.** A fan wants to know who's missing this weekend and what's happening with transfers at their club. The news already says this, but it's spread over many articles. The tracker turns it into one page per club and one record per person.
@@ -119,17 +127,20 @@ What the fields mean:
   - Brown's move from Fenerbahçe to Liverpool is agreed, and Heaven's move collapsed.
 
 ## Results on the sample data
-To run the evaluation:
+To reproduce the results, after the time in "Before you test" above:
 ```bash
 LLM_FALLBACKS= python -m eval.run_eval replay dedup extra removal squad
 ```
-Setting `LLM_FALLBACKS=` turns the fallbacks off, so every number comes from 120b.
+- Setting `LLM_FALLBACKS=` turns the fallbacks off, so every number comes from 120b.
+- The run makes about 80 LLM calls, roughly 90,000 tokens. That's about half of a day's 120b allowance. Answers already in the cache are free.
+- It takes about 10 minutes, mostly because of Groq's free limit of 8,000 tokens per minute.
+- The step `squad_reference` also reads every article to compare against reading page by page. It costs about 40,000 more tokens, so it isn't part of the command above.
 
 To run the offline tests (12 tests, with a fake model): `python -m pytest`.
 
 | Check | Result |
 |---|---|
-| `/publish` replay of the 30 incoming articles in order, against our hand-made answer key (`eval/gold.json`) | **28/30** with the name filter, which is the shipped setup. 30/30 without it. Both misses are borderline: a revised injury timeline judged a conflict (in12), and a £16m vs £15m fee judged an update (in16). These two cases have flipped between runs before. |
+| `/publish` replay of the 30 incoming articles in order, against our hand-made answer key (`eval/gold.json`) | **28/30** with the name filter, which is the shipped setup. 30/30 without it. A final rerun on 10 December got in01–in10 all right, then stopped when the day's allowance ran out. Both misses are borderline: a revised injury timeline judged a conflict (in12), and a £16m vs £15m fee judged an update (in16). These two cases have flipped between runs before. |
 | `/dedup` on each incoming article alone | 30/30, measured without the name filter |
 | 14 extra hand-written cases from other articles: paraphrases, Spanish, French and Turkish copies, updates, conflicts, a different player, a roundup and a hidden instruction | **14/14** with the name filter |
 | Removal test: delete the matching article, and the answer must change to "new" | 6/6 |
@@ -139,7 +150,7 @@ To run the offline tests (12 tests, with a fake model): `python -m pytest`.
 **Efficiency and speed:**
 - **LLM calls:** at most one per incoming article. The shortcuts skip it for exact copies, unrelated articles, and articles that share no rare name with a candidate.
   - A first design, which extracted every claim and rewrote articles, would have needed about 170 calls for the sample. We need about 30.
-  - Replaying from the shipped cache makes **0** calls and takes 0.3 seconds.
+  - Answers already in the shipped cache make **0** calls. A fully cached replay of the 30 articles takes 0.3 seconds.
 - **Tokens:** about 1,150 per decision with the name filter, and about 1,500 without it.
 - **Time:** the model answers in under a second. Groq's free tier allows 8,000 tokens per minute per model.
   - The 30-article replay took about 3.5 seconds per article on 120b alone, while it still waited on that limit.
@@ -147,7 +158,7 @@ To run the offline tests (12 tests, with a fake model): `python -m pytest`.
 - **Daily capacity:** about 170 decisions on 120b, then about 170 more on 20b. Each model gets 200,000 tokens per day.
 
 ## Key decisions
-All decisions, with the alternatives and why we didn't choose them, are in [DECISIONS.md](DECISIONS.md). The main ones:
+All decisions, with the alternatives and why we didn't choose them, are in [REPORT.docx](REPORT.docx). The main ones:
 - **One label per article, not one label per claim.** Less code and fewer tokens. Per-claim labels remain an option for smaller models.
 - **An "Update:" line instead of an LLM rewrite.** No extra call, and no invented facts.
 - **Conflicting reports are skipped.** The published fact stays, because "newest wins" would have overwritten a correct fact (in17).
@@ -195,6 +206,4 @@ All decisions, with the alternatives and why we didn't choose them, are in [DECI
 - `cache/model_cache.json`: the shipped model answers, which make the sample run reproducible.
 - `eval/`: the answer key, the extra cases and the evaluation script.
 - `tests/`: offline tests.
-- `DECISIONS.md`: decisions and their alternatives.
-- `PLAN.md`: the build plan.
-- `LOG.md`: the work log.
+- `REPORT.docx`: the project report.

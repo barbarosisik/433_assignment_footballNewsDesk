@@ -1,4 +1,4 @@
-"""Evaluation. Run: python -m eval.run_eval [retrieval|replay|dedup|extra|removal|all]"""
+"""Evaluation. Run: python -m eval.run_eval [retrieval|replay|dedup|extra|removal|squad|squad_reference|all]"""
 import csv
 import json
 import sys
@@ -67,6 +67,8 @@ def replay():
         before = corpus()
         t = time.time()
         ans = api.post("/publish", json={"id": item["id"], "text": item["text"]}).json()
+        if "decision" not in ans:  # 503: no model has allowance left
+            sys.exit(f"\nstopped at {item['id']}: {ans['detail']}")
         secs, after, g = time.time() - t, corpus(), GOLD[item["id"]]
         changed = [i for i in before if after[i] != before[i]]
         added = [i for i in after if i not in before]
@@ -95,6 +97,8 @@ def dedup():
     # One line per item: is_duplicate and ids versus the answer key.
     for item in INCOMING:
         ans = api.post("/dedup", json={"text": item["text"]}).json()
+        if "is_duplicate" not in ans:  # 503: no model has allowance left
+            sys.exit(f"\nstopped at {item['id']}: {ans['detail']}")
         g = GOLD[item["id"]]
         ok = ans["is_duplicate"] == g["dedup"] and (not g["dedup"] or set(ans["matched_ids"]) == set(g["matched"]))
         right += ok
@@ -132,8 +136,9 @@ def removal():
     usage(stats, start)
 
 
-def squad(clubs=("Real Madrid", "Barcelona", "Manchester United")):
-    """Feature check after the replay: page-by-page reading versus reading every article (the reference)."""
+def squad(clubs=("Real Madrid", "Barcelona", "Manchester United"), reference=False):
+    """Feature check after the replay: club pages read page by page, then the plan's person checks.
+    With reference=True, also read every article and compare (costs about 40,000 tokens, not cached)."""
     from app.squad import fold, read_new
     fresh()
     for item in INCOMING:  # quiet replay (cached)
@@ -156,21 +161,22 @@ def squad(clubs=("Real Madrid", "Barcelona", "Manchester United")):
     print("PAGE-BY-PAGE", end=" ")
     usage(stats, start)
 
-    main.desk.facts, stats, start = {}, dict(llm.STATS), time.time()
-    while read_new(main.desk):  # the reference: read every published article
-        pass
-    print(f"\nREAD EVERYTHING ({len(main.desk.facts)} articles)", end=" ")
-    usage(stats, start)
-    # Compare each club page with the same page built from every article.
-    for club in clubs:
-        ref = people(api.get("/squad", params={"club": club}).json())
-        missed = {p: s for p, s in ref.items() if p not in pages[club]}
-        print(f"\n== {club}: reference {len(ref)}, page-by-page {len(pages[club])}, in both {len(set(ref) & set(pages[club]))}")
-        for p, src in missed.items():  # why page-by-page missed it
-            why = "article read, the model listed it differently" if src in read_by_pages else "article not read by the page"
-            print(f"   missed: {p} (from {src}: {why}) | {main.desk.text[src][:110]!r}")
-        for p in set(pages[club]) - set(ref):
-            print(f"   only page-by-page: {p} (from {pages[club][p]})")
+    if reference:  # the costly comparison with reading every article
+        main.desk.facts, stats, start = {}, dict(llm.STATS), time.time()
+        while read_new(main.desk):  # the reference: read every published article
+            pass
+        print(f"\nREAD EVERYTHING ({len(main.desk.facts)} articles)", end=" ")
+        usage(stats, start)
+        # Compare each club page with the same page built from every article.
+        for club in clubs:
+            ref = people(api.get("/squad", params={"club": club}).json())
+            missed = {p: s for p, s in ref.items() if p not in pages[club]}
+            print(f"\n== {club}: reference {len(ref)}, page-by-page {len(pages[club])}, in both {len(set(ref) & set(pages[club]))}")
+            for p, src in missed.items():  # why page-by-page missed it
+                why = "article read, the model listed it differently" if src in read_by_pages else "article not read by the page"
+                print(f"   missed: {p} (from {src}: {why}) | {main.desk.text[src][:110]!r}")
+            for p in set(pages[club]) - set(ref):
+                print(f"   only page-by-page: {p} (from {pages[club][p]})")
     overview = api.get("/squad").json()
     print("\nunassigned (no club in any article):", overview["unassigned"])
     # The plan's checks, one person per line.
@@ -181,7 +187,8 @@ def squad(clubs=("Real Madrid", "Barcelona", "Manchester United")):
 
 
 if __name__ == "__main__":
-    steps = {"retrieval": retrieval, "replay": replay, "dedup": dedup, "extra": extra, "removal": removal, "squad": squad}
+    steps = {"retrieval": retrieval, "replay": replay, "dedup": dedup, "extra": extra, "removal": removal, "squad": squad,
+             "squad_reference": lambda: squad(reference=True)}
     # Run one named step, or all of them in order.
     for name in steps if sys.argv[1:] == ["all"] else sys.argv[1:] or ["retrieval"]:
         print(f"\n===== {name} =====")

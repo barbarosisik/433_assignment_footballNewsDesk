@@ -95,8 +95,8 @@ def ask(system, user, schema, model=None, max_tokens=None):
     if max_tokens:
         extra["max_completion_tokens"] = max_tokens
     global _last_error
-    # Round 1 skips busy models without waiting; round 2 only runs if every model was busy.
-    for attempt in range(2):
+    # Round 1 skips busy models without waiting; later rounds only run if every model was busy for seconds.
+    for attempt in range(4):
         for n, (url, key, name) in enumerate(options):  # chain order
             if time.time() < _paused.get((url, name), 0):
                 continue  # busy: go straight to the next model
