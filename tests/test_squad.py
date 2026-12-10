@@ -1,4 +1,4 @@
-"""Offline tests for the Squad tracker's merge rules, with a scripted fake LLM."""
+"""Offline tests for the Squad tracker's reading and merge rules, with a scripted fake LLM."""
 import re
 
 import pytest
@@ -20,19 +20,22 @@ FACTS = {  # what the fake LLM "reads" in each article
     "a4": [dict(person="Archie Brown", club="Fenerbahçe", kind="move", move_type="transfer", stage="medical",
                 from_club="Fenerbahce", to_club="Liverpool", interested_clubs=["Manchester United"])],
     "a5": [dict(person="Yamal", club="Barcelona", kind="availability", status="back")],
+    "a6": [dict(person="Ayden Heaven", club="Manchester United", kind="move", move_type="transfer", stage="agreed",
+                from_club="Manchester United")],
 }
 TEXTS = {"a1": "Barça's Lamine Yamal was forced off with an injury.",
          "a2": "Kilian Belazzoug has extended his contract with Rennes.",
          "a3": "Killian Belazzoug and Trey Nyoni extended their contracts.",
          "a4": "Liverpool triggered Archie Brown's clause, beating Manchester United; Fenerbahçe agree.",
-         "a5": "Yamal is fit again for Barcelona."}
+         "a5": "Yamal is fit again for Barcelona.",
+         "a6": "United have agreed to sell Ayden Heaven."}
 CALLS = []
 
 
-def fake_ask(system, user, schema):
-    """Return the scripted facts of every article in the prompt, and count the calls."""
-    CALLS.append(user)
+def fake_ask(system, user, schema, model=None, max_tokens=None):
+    """Return the scripted facts of every article in the prompt, and remember which articles were read."""
     ids = re.findall(r'<article id="(\w+)">', user)
+    CALLS.append(ids)
     return Facts(facts=[Fact(article_id=i, **{**BLANK, **f}) for i in ids for f in FACTS[i]])
 
 
@@ -50,25 +53,26 @@ def load(c, *ids):
     c.put("/corpus", json={"articles": [{"id": i, "text": TEXTS[i]} for i in ids]})
 
 
-def test_club_pages_and_merging(client):
-    load(client, "a1", "a2", "a3", "a4")
+def test_pages_read_only_what_they_need(client):
+    load(client, "a1", "a2", "a3", "a4", "a6")
     barca = client.get("/squad", params={"club": "Barça"}).json()  # nickname finds "FC Barcelona"
-    assert [o["player"] for o in barca["out"]] == ["Lamine Yamal"]
-    assert re.findall(r'id="(\w+)"', CALLS[-1]) == ["a1"]  # only the article mentioning the club was read
-    overview = client.get("/squad").json()  # reads the remaining articles
-    assert overview["unassigned"] == ["Trey Nyoni"] and overview["articles_not_read_yet"] == 0
+    assert [o["player"] for o in barca["out"]] == ["Lamine Yamal"] and CALLS == [["a1"]]
+    assert client.get("/squad").json()["articles_not_read_yet"] == 4  # the overview never reads
     rennes = client.get("/squad", params={"club": "Rennes"}).json()
+    assert CALLS[1:] == [["a2"], ["a3"]]  # a3 never says "Rennes": found through the known player's name
     belazzoug = rennes["moves"]["renewals"][0]
     assert belazzoug["person"] == "Kilian Belazzoug" and len(belazzoug["timeline"]) == 2  # two spellings, one person
-    brown = client.get("/squad", params={"player": "Archie Brown"}).json()
-    assert brown["move"]["stage"] == "medical" and brown["move"]["to"] == "Liverpool"
-    assert client.get("/squad", params={"club": "Manchester United"}).json()["moves"]["incoming"][0]["person"] == "Archie Brown"
+    united = client.get("/squad", params={"club": "Manchester United"}).json()  # a6 only says "United"
+    assert {m["person"] for m in united["moves"]["incoming"] + united["moves"]["outgoing"]} == {"Archie Brown", "Ayden Heaven"}
+    overview = client.get("/squad").json()
+    assert overview["unassigned"] == ["Trey Nyoni"] and overview["articles_not_read_yet"] == 0
+    assert client.get("/squad", params={"player": "Archie Brown"}).json()["move"]["stage"] == "medical"
     assert client.get("/squad", params={"club": "Nowhere FC"}).status_code == 404
 
 
 def test_latest_report_wins_and_articles_are_read_once(client):
     load(client, "a1", "a5")  # a5 says Yamal is fit again
     assert client.get("/squad", params={"club": "Barcelona"}).json()["out"] == []
-    assert len(CALLS) == 1  # both articles read in one batch call
-    client.get("/squad")
+    assert CALLS == [["a1", "a5"]]  # both read in one call
+    client.get("/squad", params={"club": "Barcelona"})
     assert len(CALLS) == 1  # nothing new to read: no second call

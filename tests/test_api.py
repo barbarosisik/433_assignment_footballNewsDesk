@@ -104,26 +104,27 @@ def _rate_limit():
     return RateLimitError("rate limited", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
 
 
-def test_fallback_model_answers_when_main_is_rate_limited(monkeypatch):
+def test_fallback_chain_skips_limited_and_keyless_models(monkeypatch):
     from types import SimpleNamespace as NS
     from app import llm
     calls = []
 
     def parse(model, **_):
-        """Fake API: the main model is rate-limited, the fallback answers."""
+        """Fake API: the main model is rate-limited, the next one answers."""
         calls.append(model)
         if model == "main":
             raise _rate_limit()
         ans = Judgement(relation="new", matched_ids=[], update_line="", reason="")
         return NS(usage=NS(prompt_tokens=1, completion_tokens=1), choices=[NS(message=NS(parsed=ans))])
 
-    monkeypatch.setattr(llm, "client", lambda: NS(chat=NS(completions=NS(parse=parse))))
+    monkeypatch.setattr(llm, "client", lambda *_: NS(chat=NS(completions=NS(parse=parse))))
     monkeypatch.setattr(llm, "_save", lambda: None)  # keep the shipped cache untouched
-    monkeypatch.setattr(llm, "_paused_until", 0.0)
+    monkeypatch.setattr(llm, "_paused", {})
     monkeypatch.setenv("LLM_MODEL", "main")
-    monkeypatch.setenv("LLM_FALLBACK_MODEL", "small")
+    monkeypatch.setenv("LLM_API_KEY", "k0")
+    monkeypatch.setenv("LLM_FALLBACKS", "u1,,keyless; u2,k2,small")  # the keyless entry is left out
     assert llm.ask("test system", "test user", Judgement).relation == "new"
-    assert calls == ["main", "small"]  # main tried once, then the fallback answered
+    assert calls == ["main", "small"]  # main tried once, then the next model with a key answered
     assert llm.ask("test system", "another user", Judgement).relation == "new"
     assert calls == ["main", "small", "small"]  # main is skipped while paused
 
@@ -135,3 +136,9 @@ def test_all_models_rate_limited_gives_503(api, monkeypatch):
 
     monkeypatch.setattr(editor, "ask", limited)
     assert api.post("/dedup", json={"text": "Fullkrug talks with West Ham."}).status_code == 503
+
+
+def test_no_shared_name_means_new_without_llm(api):
+    # No candidate shares a rare name with this article, so it is new and the LLM is not asked.
+    assert api.post("/publish", json={"id": "x5", "text": "Ajax appoint Sneijder as technical director."}).json() == \
+        {"decision": "publish", "matched_ids": []}

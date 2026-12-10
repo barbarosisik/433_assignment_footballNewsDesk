@@ -13,7 +13,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --port 8000
 ```
 
-- The `.env` file holds the settings and the Groq key. If it's missing, copy `.env.example` to `.env` and set `LLM_API_KEY`.
+- The `.env` file holds the settings and the API keys. If it's missing, copy `.env.example` to `.env` and set `GROQ_API_KEY`, plus `CEREBRAS_API_KEY` for the extra fallbacks.
 - On first use, the open-source embedding model (about 1 GB) downloads into `.models/`.
 - Interactive docs are at http://localhost:8000/docs.
 
@@ -29,10 +29,11 @@ At startup the service uses `data/news.csv` as the published corpus. `PUT /corpu
 ## Settings (`.env`)
 | Setting | Value | Meaning |
 |---|---|---|
-| `LLM_API_KEY` | Groq key | Key for the provider at `LLM_BASE_URL`. Falls back to `OPENAI_API_KEY`. |
+| `GROQ_API_KEY`, `CEREBRAS_API_KEY` | keys | Each provider's own key. |
+| `LLM_API_KEY` | `${GROQ_API_KEY}` | Key for the provider at `LLM_BASE_URL`. It points to a provider's key line. |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | Any OpenAI-compatible provider works. |
 | `LLM_MODEL` | `openai/gpt-oss-120b` | The judging model. |
-| `LLM_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used for 10 minutes whenever `LLM_MODEL` stays rate-limited. Leave empty to turn the fallback off. |
+| `LLM_FALLBACKS` | Cerebras `gpt-oss-120b`; Groq `gpt-oss-20b`; Cerebras `gpt-oss-20b` | Tried in this order when a model is rate-limited or failing, as `"base_url,api_key,model; ..."`. A failing model is skipped for 10 minutes. Entries without a key are skipped. Leave empty to turn the fallbacks off. |
 | `LLM_REASONING_EFFORT` | `low` | Sent only if set. |
 | `APP_LANGUAGE` | `English` | Language of the "Update:" lines we write. |
 | `EMBEDDING_MODEL` | `local:sentence-transformers/paraphrase-multilingual-mpnet-base-v2` | `local:` runs an open-source model locally. Without the prefix, the provider's embedding API is used. |
@@ -88,7 +89,7 @@ All decisions, with the alternatives and why we didn't choose them, are in [DECI
 - **Embedding window:** the embedding model reads roughly the first 128 tokens of each article. News puts the key facts first, but very long articles are only partly compared.
 - **Groq free tier limits:** 8,000 tokens per minute and 200,000 tokens per day for `gpt-oss-120b`.
   - Short limits are handled by waiting.
-  - If 120b stays limited, the service answers with `gpt-oss-20b` for 10 minutes.
+  - If 120b stays limited, the next model in the fallback chain answers: Cerebras 120b, then Groq 20b, then Cerebras 20b.
   - If both models are limited, the API returns `503` with a clear message.
 - **Single process:** state lives in memory, in one process. A restart reloads `CORPUS_PATH`.
 

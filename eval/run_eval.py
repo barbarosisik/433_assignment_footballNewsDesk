@@ -132,28 +132,52 @@ def removal():
     usage(stats, start)
 
 
-def squad():
-    """Feature check: publish the 30 items in order, then show the squad pages the plan checks."""
+def squad(clubs=("Real Madrid", "Barcelona", "Manchester United")):
+    """Feature check after the replay: page-by-page reading versus reading every article (the reference)."""
+    from app.squad import fold, read_new
     fresh()
-    for item in INCOMING:  # quiet replay (cached after the first run)
+    for item in INCOMING:  # quiet replay (cached)
         api.post("/publish", json={"id": item["id"], "text": item["text"]})
-    stats, start = dict(llm.STATS), time.time()
-    overview = api.get("/squad").json()
-    while overview["articles_not_read_yet"]:  # each request reads at most MAX_READ new articles
-        overview = api.get("/squad").json()
-    print("clubs:", [(c["club"], c["out"], c["moves"]) for c in overview["clubs"][:15]])
-    print("unassigned:", overview["unassigned"])
-    # One block per club page: who's out, then the moves.
-    for club in ["Real Madrid", "Barcelona", "Liverpool", "Manchester United"]:
-        page = api.get("/squad", params={"club": club}).json()
-        print(f"\n== {page['club']}\nout:", [(o["player"], o["status"], o["reason"], o["expected_return"], o["source"]) for o in page["out"]])
-        for kind, moves in page["moves"].items():  # incoming, outgoing, renewals, staff
-            print(f"{kind}:", [(m["person"], m["move"]["type"], m["move"]["stage"], m["move"]["from"], m["move"]["to"]) for m in moves])
-    # One line per person the plan checks.
-    for person in ["Archie Brown", "Ayden Heaven", "Federico Valverde", "Kilian Belazzoug", "Lamine Yamal", "Ibrahim Maza"]:
-        r = api.get("/squad", params={"player": person})
-        print(f"\n{person}:", r.json() if r.status_code == 200 else r.status_code)
+
+    def people(page):
+        """Everyone a club page lists (who's out and all moves), with the article each record came from."""
+        found = {fold(o["player"]): o["source"] for o in page["out"]}
+        for moves in page["moves"].values():
+            found.update({fold(m["person"]): m["move"]["source"] for m in moves})
+        return found
+
+    stats, start, pages = dict(llm.STATS), time.time(), {}
+    # Page by page: each club page reads only what it needs.
+    for club in clubs:
+        t, before = time.time(), len(main.desk.facts)
+        pages[club] = people(api.get("/squad", params={"club": club}).json())
+        print(f"{club}: {len(pages[club])} people listed; read {len(main.desk.facts) - before} new articles in {time.time() - t:.1f}s")
+    read_by_pages = set(main.desk.facts)
+    print("PAGE-BY-PAGE", end=" ")
     usage(stats, start)
+
+    main.desk.facts, stats, start = {}, dict(llm.STATS), time.time()
+    while read_new(main.desk):  # the reference: read every published article
+        pass
+    print(f"\nREAD EVERYTHING ({len(main.desk.facts)} articles)", end=" ")
+    usage(stats, start)
+    # Compare each club page with the same page built from every article.
+    for club in clubs:
+        ref = people(api.get("/squad", params={"club": club}).json())
+        missed = {p: s for p, s in ref.items() if p not in pages[club]}
+        print(f"\n== {club}: reference {len(ref)}, page-by-page {len(pages[club])}, in both {len(set(ref) & set(pages[club]))}")
+        for p, src in missed.items():  # why page-by-page missed it
+            why = "article read, the model listed it differently" if src in read_by_pages else "article not read by the page"
+            print(f"   missed: {p} (from {src}: {why}) | {main.desk.text[src][:110]!r}")
+        for p in set(pages[club]) - set(ref):
+            print(f"   only page-by-page: {p} (from {pages[club][p]})")
+    overview = api.get("/squad").json()
+    print("\nunassigned (no club in any article):", overview["unassigned"])
+    # The plan's checks, one person per line.
+    for person in ["Archie Brown", "Ayden Heaven", "Federico Valverde", "Lamine Yamal", "Thibaut Courtois", "Ibrahima Konate"]:
+        r = api.get("/squad", params={"player": person}).json()
+        print(f"{person}: club={r['club']} out={r['out'] and (r['out']['status'], r['out']['detail'])} "
+              f"move={r['move'] and (r['move']['type'], r['move']['stage'], r['move']['from'], r['move']['to'])}")
 
 
 if __name__ == "__main__":
